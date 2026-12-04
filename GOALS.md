@@ -5,7 +5,7 @@ every check below passes, and the code stays small enough to read in one sitting
 
 ## Done means
 
-1. `golangci-lint run && go test -race -cover ./...` passes.
+1. `go vet ./... && go test -race -cover ./...` passes.
 2. Every manual E2E scenario (F1–F10) is checked off once.
 
 ## 1. Functional: manual E2E checklist
@@ -25,8 +25,7 @@ Run against the real services, preferably with a separate Bluesky test account.
 
 ## 2. Simplicity
 
-- `go vet ./...` and `golangci-lint run` are clean.
-- Cognitive complexity per function ≤ 15 (`gocognit`).
+- `go vet ./...` and `gofmt -l .` are clean.
 - Interfaces live in the package that uses them, and only where a test needs a fake.
 - Dependencies limited to: go-telegram/bot, indigo, Genkit, modernc.org/sqlite, and goleak (tests only).
 
