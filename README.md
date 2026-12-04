@@ -3,7 +3,7 @@
 A small Go bot that writes three developer-focused posts a day with Gemini, sends
 them to you on Telegram for approval, and publishes the ones you approve to Bluesky.
 
-```
+```text
 You ──/generate──▶ Telegram bot ──▶ Gemini (3 drafts) ──▶ SQLite (pending)
                         │
                         └──▶ 3 Telegram messages with ✅ Approve / ❌ Reject
@@ -27,7 +27,7 @@ You ──/generate──▶ Telegram bot ──▶ Gemini (3 drafts) ──▶ 
 ## Tech stack
 
 | Concern | Library |
-|---|---|
+| --- | --- |
 | Telegram | [`github.com/go-telegram/bot`](https://github.com/go-telegram/bot) (long polling) |
 | LLM | [Genkit for Go](https://genkit.dev/docs/go/get-started/) + `googlegenai` plugin, model `gemini-3.5-flash-lite` |
 | Bluesky | [`github.com/bluesky-social/indigo`](https://github.com/bluesky-social/indigo) (`atclient`, app password login) |
@@ -48,7 +48,7 @@ No web framework and no scheduler: the bot runs its Telegram long-polling loop a
 ### 1. Get the credentials
 
 | Variable | Where to get it |
-|---|---|
+| --- | --- |
 | `TELEGRAM_TOKEN` | Create a bot with [@BotFather](https://t.me/BotFather) (`/newbot`). |
 | `TELEGRAM_OWNER_ID` | Your **numeric** Telegram user ID, e.g. from [@userinfobot](https://t.me/userinfobot). Only this user can use the bot. |
 | `GEMINI_API_KEY` | Google AI Studio → API keys. |
@@ -73,7 +73,7 @@ DB_PATH=bot.db
 
 In @BotFather send `/setcommands`, pick your bot and send:
 
-```
+```text
 generate - Generate today's 3 posts
 ```
 
@@ -98,7 +98,7 @@ go run . 2>&1 | tee -a bot.log
 
 You should see:
 
-```
+```text
 INFO bot started, press Ctrl+C to stop bluesky=yourname.bsky.social model=googleai/gemini-3.5-flash-lite
 ```
 
@@ -117,7 +117,7 @@ go build -o bsky-bot .
 3. Tap **Approve** to publish that post to Bluesky, or **Reject** to discard it.
 
 | Situation | What you see |
-|---|---|
+| --- | --- |
 | Post published | Short notice: `Posted ✅` |
 | Post rejected | Short notice: `Rejected` |
 | Button tapped again | Alert: `Already handled` |
@@ -135,7 +135,7 @@ Rules the bot enforces:
 ## Configuration in code
 
 | What | Where |
-|---|---|
+| --- | --- |
 | Gemini model | `model` constant in `main.go` |
 | Post style and tone | `systemPrompt` in `internal/writer/writer.go` |
 | Categories | seed `INSERT` in `schema`, `internal/store/store.go` |
@@ -143,7 +143,7 @@ Rules the bot enforces:
 
 ## Project layout
 
-```
+```text
 .
 ├── main.go                  config from env, wiring, graceful shutdown
 ├── GOALS.md                 goals and definition of done (incl. manual E2E checklist)
@@ -173,7 +173,7 @@ posts (
 
 ### Post lifecycle
 
-```
+```text
 pending ──Approve──▶ publishing ──success──▶ posted
    │                     │
    │                     └──failure──▶ pending   (retry possible)
@@ -197,7 +197,7 @@ gets `Already handled`.
 
 Logs go to stderr in `log/slog` text format:
 
-```
+```text
 INFO generate requested day=2026-12-04
 INFO posts saved day=2026-12-04 post_ids="[1 2 3]"
 INFO generate finished day=2026-12-04 took=3.2s
@@ -233,7 +233,7 @@ End-to-end checks against the real services are a manual checklist (F1–F10) in
 ## Troubleshooting
 
 | Symptom | Cause and fix |
-|---|---|
+| --- | --- |
 | `missing environment variables: …` | `.env` not exported into the shell. Run `set -a; source .env; set +a` first. |
 | `TELEGRAM_OWNER_ID must be your numeric Telegram user ID` | Use the number from @userinfobot, not your `@username`. |
 | Bot ignores your messages | `TELEGRAM_OWNER_ID` doesn't match your account. Check the `WARN ignored update … user_id=` log line for the ID the bot actually sees. |
