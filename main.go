@@ -23,8 +23,9 @@ import (
 	"github.com/AhmedAlaa27/bsky-bot/internal/writer"
 )
 
-// model is the Gemini model used for generation.
-const model = "googleai/gemini-flash-latest"
+// model is the Gemini model used for generation. Flash-Lite has a much higher
+// free-tier daily quota than Flash; pinned to a version so it doesn't change silently.
+const model = "googleai/gemini-3.5-flash-lite"
 
 type config struct {
 	telegramToken string
