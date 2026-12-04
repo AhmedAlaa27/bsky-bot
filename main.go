@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"os/signal"
 	"strconv"
@@ -36,7 +36,8 @@ type config struct {
 
 func main() {
 	if err := run(); err != nil {
-		log.Fatal(err)
+		slog.Error("bot exited", "err", err)
+		os.Exit(1)
 	}
 }
 
@@ -73,9 +74,9 @@ func run() error {
 		return err
 	}
 
-	log.Println("bot started, press Ctrl+C to stop")
+	slog.Info("bot started, press Ctrl+C to stop", "bluesky", cfg.bskyHandle, "model", model)
 	b.Start(ctx) // blocks until ctx is cancelled, then waits for running handlers
-	log.Println("bot stopped")
+	slog.Info("bot stopped")
 	return nil
 }
 

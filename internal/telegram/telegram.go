@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -72,17 +72,25 @@ func (h *handlers) onlyOwner(next bot.HandlerFunc) bot.HandlerFunc {
 		case u.CallbackQuery != nil:
 			from = u.CallbackQuery.From.ID
 		}
-		if from == h.owner {
-			next(ctx, b, u)
+		if from != h.owner {
+			slog.Warn("ignored update from another user", "user_id", from)
+			return
 		}
+		next(ctx, b, u)
 	}
 }
 
 func (h *handlers) generate(ctx context.Context, b *bot.Bot, u *models.Update) {
 	chatID := u.Message.Chat.ID
-	if err := h.generatePosts(ctx, b, chatID, time.Now().Format(time.DateOnly)); err != nil {
+	day := time.Now().Format(time.DateOnly)
+	start := time.Now()
+	slog.Info("generate requested", "day", day)
+	if err := h.generatePosts(ctx, b, chatID, day); err != nil {
+		slog.Error("generate failed", "day", day, "took", time.Since(start), "err", err)
 		h.reply(ctx, b, chatID, "❌ "+err.Error())
+		return
 	}
+	slog.Info("generate finished", "day", day, "took", time.Since(start))
 }
 
 func (h *handlers) generatePosts(ctx context.Context, b *bot.Bot, chatID int64, day string) error {
@@ -91,6 +99,7 @@ func (h *handlers) generatePosts(ctx context.Context, b *bot.Bot, chatID int64, 
 		return err
 	}
 	if done {
+		slog.Info("posts already generated", "day", day)
 		h.reply(ctx, b, chatID, "Today's posts were already generated.")
 		return nil
 	}
@@ -104,12 +113,19 @@ func (h *handlers) generatePosts(ctx context.Context, b *bot.Bot, chatID int64, 
 	}
 	posts, err := h.store.AddPosts(ctx, day, drafts)
 	if errors.Is(err, store.ErrAlreadyGenerated) {
+		slog.Info("posts already generated", "day", day)
 		h.reply(ctx, b, chatID, "Today's posts were already generated.")
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+
+	ids := make([]int64, len(posts))
+	for i, p := range posts {
+		ids[i] = p.ID
+	}
+	slog.Info("posts saved", "day", day, "post_ids", ids)
 
 	names := make(map[int64]string, len(cats))
 	for _, c := range cats {
@@ -128,7 +144,7 @@ func (h *handlers) generatePosts(ctx context.Context, b *bot.Bot, chatID int64, 
 			}}},
 		})
 		if err != nil {
-			log.Printf("send post %d: %v", p.ID, err)
+			slog.Error("send post failed", "post_id", p.ID, "err", err)
 		}
 	}
 	return nil
@@ -143,13 +159,14 @@ func (h *handlers) approve(ctx context.Context, b *bot.Bot, u *models.Update) {
 		uri, err := h.pub.Publish(ctx, p.Text)
 		if err != nil {
 			if rerr := h.store.Release(ctx, id); rerr != nil {
-				log.Printf("release post %d: %v", id, rerr)
+				slog.Error("release post failed", "post_id", id, "err", rerr)
 			}
 			return "", fmt.Errorf("publish failed, tap Approve to retry: %w", err)
 		}
 		if err := h.store.MarkPosted(ctx, id, uri); err != nil {
 			return "", fmt.Errorf("posted to Bluesky but not saved: %w", err)
 		}
+		slog.Info("post published", "post_id", id, "uri", uri)
 		return "Posted ✅", nil
 	})
 }
@@ -173,11 +190,16 @@ func (h *handlers) answer(ctx context.Context, b *bot.Bot, q *models.CallbackQue
 	} else {
 		text, err = act(id)
 	}
+	action := strings.TrimSuffix(prefix, ":")
 	switch {
 	case errors.Is(err, store.ErrNotPending):
 		text = "Already handled"
+		slog.Info("button ignored, post already handled", "action", action, "data", q.Data)
 	case err != nil:
 		text = "❌ " + err.Error()
+		slog.Error("button failed", "action", action, "data", q.Data, "err", err)
+	default:
+		slog.Info("button handled", "action", action, "data", q.Data, "result", text)
 	}
 	_, aerr := b.AnswerCallbackQuery(ctx, &bot.AnswerCallbackQueryParams{
 		CallbackQueryID: q.ID,
@@ -185,13 +207,13 @@ func (h *handlers) answer(ctx context.Context, b *bot.Bot, q *models.CallbackQue
 		ShowAlert:       err != nil,
 	})
 	if aerr != nil {
-		log.Printf("answer callback: %v", aerr)
+		slog.Error("answer callback failed", "err", aerr)
 	}
 }
 
 func (h *handlers) reply(ctx context.Context, b *bot.Bot, chatID int64, text string) {
 	if _, err := b.SendMessage(ctx, &bot.SendMessageParams{ChatID: chatID, Text: text}); err != nil {
-		log.Printf("send message: %v", err)
+		slog.Error("send message failed", "err", err)
 	}
 }
 
