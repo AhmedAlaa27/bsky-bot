@@ -5,6 +5,7 @@ go 1.27.4
 require (
 	github.com/bluesky-social/indigo v0.0.0-20261130212241-c6fa5eee6ba5
 	github.com/firebase/genkit/go v1.14.0
+	github.com/go-telegram/bot v1.31.1
 	go.uber.org/goleak v1.3.0
 	modernc.org/sqlite v1.64.0
 )
