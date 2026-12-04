@@ -1,0 +1,9 @@
+version: "2"
+
+linters:
+  enable:
+    - gocognit
+  settings:
+    gocognit:
+      # Report functions whose cognitive complexity is above 15 (GOALS.md).
+      min-complexity: 15
