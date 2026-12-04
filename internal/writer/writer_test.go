@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/firebase/genkit/go/ai"
+	"github.com/firebase/genkit/go/core/status"
 	"github.com/firebase/genkit/go/genkit"
+	"github.com/firebase/genkit/go/plugins/middleware"
 	"go.uber.org/goleak"
 
 	"github.com/AhmedAlaa27/bsky-bot/internal/store"
@@ -76,22 +79,25 @@ func TestUserPromptListsCategories(t *testing.T) {
 	}
 }
 
-// newWriter returns a Writer backed by a fake model that replies with reply,
-// or fails with replyErr.
-func newWriter(t *testing.T, reply string, replyErr error) *Writer {
+// newWriter returns a Writer backed by a fake model. Call i fails with errs[i]
+// when that is non-nil, otherwise it replies with reply. calls counts model calls.
+func newWriter(t *testing.T, reply string, errs ...error) (w *Writer, calls *atomic.Int32) {
 	t.Helper()
 	// genkit.Init starts a signal-watching goroutine that exits only when this context ends.
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	g := genkit.Init(ctx, genkit.WithDefaultModel("test/fake"))
+	calls = &atomic.Int32{}
 	genkit.DefineModelAction(g, "test/fake", &ai.ModelOptions{Supports: &ai.ModelSupports{SystemRole: true, Multiturn: true}},
 		func(_ context.Context, req *ai.ModelRequest, _ map[string]any, _ ai.ModelStreamCallback) (*ai.ModelResponse, error) {
-			if replyErr != nil {
-				return nil, replyErr
+			if i := int(calls.Add(1)) - 1; i < len(errs) && errs[i] != nil {
+				return nil, errs[i]
 			}
 			return &ai.ModelResponse{Request: req, Message: ai.NewModelTextMessage(reply), FinishReason: ai.FinishReasonStop}, nil
 		})
-	return New(g)
+	w = New(g)
+	w.retry = &middleware.Retry{InitialDelayMs: 1, MaxDelayMs: 1, NoJitter: true} // keep tests fast
+	return w, calls
 }
 
 const validReply = `{"posts":[
@@ -100,22 +106,30 @@ const validReply = `{"posts":[
 	{"category":"AI-assisted development","text":"AI tip"}]}`
 
 func TestWrite(t *testing.T) {
-	errModel := errors.New("quota exceeded")
+	busy := status.Errorf(status.ErrUnavailable, "this model is currently experiencing high demand")
+	badRequest := status.Errorf(status.ErrInvalidArgument, "bad request")
 	tests := []struct {
-		name     string
-		reply    string
-		replyErr error
-		wantErr  error // nil means success; errAny means any error
+		name      string
+		reply     string
+		errs      []error // per model call
+		wantErr   error   // nil means success; errAny means any error
+		wantCalls int32
 	}{
-		{"valid JSON", validReply, nil, nil},
-		{"JSON in code fence", "```json\n" + validReply + "\n```", nil, nil},
-		{"model error", "", errModel, errModel},
-		{"not JSON", "Sorry, I can't help with that.", nil, errAny},
-		{"invalid posts", `{"posts":[{"category":"Go","text":"only one"}]}`, nil, ErrInvalidOutput},
+		{"valid JSON", validReply, nil, nil, 1},
+		{"JSON in code fence", "```json\n" + validReply + "\n```", nil, nil, 1},
+		{"busy then ok is retried", validReply, []error{busy}, nil, 2},
+		{"busy on every attempt", validReply, []error{busy, busy, busy, busy}, busy, 4},
+		{"bad request is not retried", validReply, []error{badRequest}, badRequest, 1},
+		{"not JSON", "Sorry, I can't help with that.", nil, errAny, 1},
+		{"invalid posts", `{"posts":[{"category":"Go","text":"only one"}]}`, nil, ErrInvalidOutput, 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := newWriter(t, tt.reply, tt.replyErr).Write(context.Background(), cats)
+			w, calls := newWriter(t, tt.reply, tt.errs...)
+			got, err := w.Write(context.Background(), cats)
+			if n := calls.Load(); n != tt.wantCalls {
+				t.Errorf("model called %d times, want %d", n, tt.wantCalls)
+			}
 			if tt.wantErr != nil {
 				if err == nil || (tt.wantErr != errAny && !errors.Is(err, tt.wantErr)) {
 					t.Fatalf("err = %v, want %v", err, tt.wantErr)

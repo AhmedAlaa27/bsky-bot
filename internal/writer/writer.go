@@ -10,6 +10,7 @@ import (
 
 	"github.com/firebase/genkit/go/ai"
 	"github.com/firebase/genkit/go/genkit"
+	"github.com/firebase/genkit/go/plugins/middleware"
 
 	"github.com/AhmedAlaa27/bsky-bot/internal/store"
 )
@@ -39,12 +40,15 @@ type batch struct {
 
 // Writer generates posts with the Genkit default model.
 type Writer struct {
-	g *genkit.Genkit
+	g     *genkit.Genkit
+	retry *middleware.Retry
 }
 
 // New returns a Writer that uses g's default model.
+// Transient model errors (e.g. 503 high demand) are retried up to 3 times
+// with exponential backoff and jitter; errors like 400 are not retried.
 func New(g *genkit.Genkit) *Writer {
-	return &Writer{g: g}
+	return &Writer{g: g, retry: &middleware.Retry{}}
 }
 
 // Write generates one post per category in a single model call.
@@ -53,6 +57,7 @@ func (w *Writer) Write(ctx context.Context, cats []store.Category) ([]store.Post
 	out, _, err := genkit.GenerateData[batch](ctx, w.g,
 		ai.WithSystem(systemPrompt),
 		ai.WithPrompt(userPrompt(cats)),
+		ai.WithUse(w.retry),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("generate posts: %w", err)
