@@ -41,6 +41,7 @@ type Post struct {
 	Day        string // YYYY-MM-DD
 	Text       string
 	Status     Status
+	URI        string // at:// URI, set once posted
 }
 
 // Store wraps the SQLite database. It is safe for concurrent use.
@@ -119,6 +120,27 @@ func (s *Store) HasPostsFor(ctx context.Context, day string) (bool, error) {
 		return false, fmt.Errorf("check posts for %s: %w", day, err)
 	}
 	return exists, nil
+}
+
+// PostedSince returns the posted posts from day (YYYY-MM-DD) onward, oldest first.
+func (s *Store) PostedSince(ctx context.Context, day string) ([]Post, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, category_id, day, text, status, bsky_uri FROM posts
+		 WHERE status = 'posted' AND day >= ? ORDER BY day, category_id`, day)
+	if err != nil {
+		return nil, fmt.Errorf("query posted posts: %w", err)
+	}
+	defer rows.Close()
+
+	var posts []Post
+	for rows.Next() {
+		var p Post
+		if err := rows.Scan(&p.ID, &p.CategoryID, &p.Day, &p.Text, &p.Status, &p.URI); err != nil {
+			return nil, fmt.Errorf("scan post: %w", err)
+		}
+		posts = append(posts, p)
+	}
+	return posts, rows.Err()
 }
 
 // AddPosts saves posts for day as pending, all or nothing.

@@ -1,4 +1,5 @@
-// Package bluesky logs in with an app password and publishes posts.
+// Package bluesky logs in with an app password, publishes posts and reads
+// their engagement.
 package bluesky
 
 import (
@@ -48,4 +49,37 @@ func (c *Client) Publish(ctx context.Context, text string) (string, error) {
 		return "", fmt.Errorf("create post: %w", err)
 	}
 	return out.Uri, nil
+}
+
+// Engagement counts the interactions on one post.
+type Engagement struct {
+	Likes, Reposts, Replies, Quotes int64
+}
+
+// Engagement returns the counts for each post, keyed by at:// URI.
+// Deleted posts are missing from the result.
+// ponytail: one request, so at most 25 URIs (the API limit); batch if callers ever need more.
+func (c *Client) Engagement(ctx context.Context, uris []string) (map[string]Engagement, error) {
+	out, err := appbsky.FeedGetPosts(ctx, c.api, uris)
+	if err != nil {
+		return nil, fmt.Errorf("get posts: %w", err)
+	}
+	m := make(map[string]Engagement, len(out.Posts))
+	for _, p := range out.Posts {
+		m[p.Uri] = Engagement{
+			Likes:   deref(p.LikeCount),
+			Reposts: deref(p.RepostCount),
+			Replies: deref(p.ReplyCount),
+			Quotes:  deref(p.QuoteCount),
+		}
+	}
+	return m, nil
+}
+
+// deref returns 0 for a count the API left out.
+func deref(n *int64) int64 {
+	if n == nil {
+		return 0
+	}
+	return *n
 }

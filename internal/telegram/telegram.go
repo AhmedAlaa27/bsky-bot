@@ -1,5 +1,6 @@
 // Package telegram is the owner-only Telegram interface: /generate creates
-// today's posts, and Approve/Reject buttons publish or discard each one.
+// today's posts, Approve/Reject buttons publish or discard each one, and
+// /report shows the engagement of recent posts.
 package telegram
 
 import (
@@ -15,6 +16,7 @@ import (
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 
+	"github.com/AhmedAlaa27/bsky-bot/internal/bluesky"
 	"github.com/AhmedAlaa27/bsky-bot/internal/store"
 )
 
@@ -23,9 +25,10 @@ type Writer interface {
 	Write(ctx context.Context, cats []store.Category) ([]store.Post, error)
 }
 
-// Publisher publishes a post and returns its URI.
+// Publisher publishes posts and reads their engagement.
 type Publisher interface {
 	Publish(ctx context.Context, text string) (string, error)
+	Engagement(ctx context.Context, uris []string) (map[string]bluesky.Engagement, error)
 }
 
 const (
@@ -34,6 +37,10 @@ const (
 
 	// maxAnswerRunes is Telegram's limit for answerCallbackQuery text.
 	maxAnswerRunes = 200
+
+	// reportDays is how far back /report looks. 7 days of 3 posts stays
+	// under the 25 posts Bluesky returns per request.
+	reportDays = 7
 )
 
 type handlers struct {
@@ -57,6 +64,7 @@ func New(token string, owner int64, s *store.Store, w Writer, p Publisher, opts 
 		return nil, fmt.Errorf("create telegram bot: %w", err)
 	}
 	b.RegisterHandler(bot.HandlerTypeMessageText, "generate", bot.MatchTypeCommandStartOnly, h.generate)
+	b.RegisterHandler(bot.HandlerTypeMessageText, "report", bot.MatchTypeCommandStartOnly, h.report)
 	b.RegisterHandler(bot.HandlerTypeCallbackQueryData, approvePrefix, bot.MatchTypePrefix, h.approve)
 	b.RegisterHandler(bot.HandlerTypeCallbackQueryData, rejectPrefix, bot.MatchTypePrefix, h.reject)
 	return b, nil
@@ -148,6 +156,70 @@ func (h *handlers) generatePosts(ctx context.Context, b *bot.Bot, chatID int64, 
 		}
 	}
 	return nil
+}
+
+func (h *handlers) report(ctx context.Context, b *bot.Bot, u *models.Update) {
+	slog.Info("report requested")
+	text, err := h.buildReport(ctx, time.Now())
+	if err != nil {
+		slog.Error("report failed", "err", err)
+		text = "❌ " + err.Error()
+	}
+	h.reply(ctx, b, u.Message.Chat.ID, text)
+}
+
+// buildReport lists the engagement of each post published in the last
+// reportDays days, up to and including now's day, followed by the totals.
+func (h *handlers) buildReport(ctx context.Context, now time.Time) (string, error) {
+	since := now.AddDate(0, 0, 1-reportDays).Format(time.DateOnly)
+	posts, err := h.store.PostedSince(ctx, since)
+	if err != nil {
+		return "", err
+	}
+	if len(posts) == 0 {
+		return fmt.Sprintf("No posts published in the last %d days.", reportDays), nil
+	}
+	uris := make([]string, len(posts))
+	for i, p := range posts {
+		uris[i] = p.URI
+	}
+	stats, err := h.pub.Engagement(ctx, uris)
+	if err != nil {
+		return "", err
+	}
+	cats, err := h.store.Categories(ctx)
+	if err != nil {
+		return "", err
+	}
+	names := make(map[int64]string, len(cats))
+	for _, c := range cats {
+		names[c.ID] = c.Name
+	}
+
+	var sb strings.Builder
+	var total bluesky.Engagement
+	fmt.Fprintf(&sb, "📊 Last %d days: %d posts\n❤️ likes · 🔁 reposts · 💬 replies · 🗨️ quotes\n", reportDays, len(posts))
+	for _, p := range posts {
+		fmt.Fprintf(&sb, "\n%s · %s\n%s\n", p.Day, names[p.CategoryID], truncate(p.Text, 60))
+		e, ok := stats[p.URI]
+		if !ok {
+			sb.WriteString("deleted on Bluesky\n")
+			continue
+		}
+		sb.WriteString(counts(e))
+		sb.WriteString("\n")
+		total.Likes += e.Likes
+		total.Reposts += e.Reposts
+		total.Replies += e.Replies
+		total.Quotes += e.Quotes
+	}
+	sb.WriteString("\nTotal: ")
+	sb.WriteString(counts(total))
+	return sb.String(), nil
+}
+
+func counts(e bluesky.Engagement) string {
+	return fmt.Sprintf("❤️ %d · 🔁 %d · 💬 %d · 🗨️ %d", e.Likes, e.Reposts, e.Replies, e.Quotes)
 }
 
 func (h *handlers) approve(ctx context.Context, b *bot.Bot, u *models.Update) {

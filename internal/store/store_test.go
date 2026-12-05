@@ -136,6 +136,61 @@ func TestAddPostsSecondTimeSameDay(t *testing.T) {
 	}
 }
 
+func TestPostedSince(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	// Day 03: posted (cat 1) + rejected (cat 2). Day 04: posted (cat 2) + pending (cat 1).
+	for day, cats := range map[string][]int64{"2026-12-03": {1, 2}, "2026-12-04": {2, 1}} {
+		posts, err := s.AddPosts(ctx, day, []Post{{CategoryID: cats[0], Text: "posted"}, {CategoryID: cats[1], Text: "other"}})
+		if err != nil {
+			t.Fatalf("AddPosts: %v", err)
+		}
+		if _, err := s.Claim(ctx, posts[0].ID); err != nil {
+			t.Fatalf("Claim: %v", err)
+		}
+		if err := s.MarkPosted(ctx, posts[0].ID, "at://"+day); err != nil {
+			t.Fatalf("MarkPosted: %v", err)
+		}
+		if day == "2026-12-03" {
+			if err := s.Reject(ctx, posts[1].ID); err != nil {
+				t.Fatalf("Reject: %v", err)
+			}
+		}
+	}
+
+	tests := []struct {
+		since string
+		want  []string // URIs in order
+	}{
+		{"2026-12-01", []string{"at://2026-12-03", "at://2026-12-04"}},
+		{"2026-12-04", []string{"at://2026-12-04"}},
+		{"2026-12-05", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.since, func(t *testing.T) {
+			posts, err := s.PostedSince(ctx, tt.since)
+			if err != nil {
+				t.Fatalf("PostedSince: %v", err)
+			}
+			var got []string
+			for _, p := range posts {
+				if p.Status != Posted || p.Text != "posted" {
+					t.Errorf("post = %+v, want a posted one", p)
+				}
+				got = append(got, p.URI)
+			}
+			if len(got) != len(tt.want) {
+				t.Fatalf("got %v, want %v", got, tt.want)
+			}
+			for i := range got {
+				if got[i] != tt.want[i] {
+					t.Errorf("got %v, want %v", got, tt.want)
+				}
+			}
+		})
+	}
+}
+
 func TestHasPostsFor(t *testing.T) {
 	s := newStore(t)
 	ctx := context.Background()
@@ -269,6 +324,9 @@ func TestClosedStore(t *testing.T) {
 	}
 	if _, err := s.HasPostsFor(ctx, "2026-12-04"); err == nil {
 		t.Error("HasPostsFor on closed store: want error")
+	}
+	if _, err := s.PostedSince(ctx, "2026-12-04"); err == nil {
+		t.Error("PostedSince on closed store: want error")
 	}
 	if _, err := s.AddPosts(ctx, "2026-12-04", []Post{{CategoryID: 1, Text: "a"}}); err == nil {
 		t.Error("AddPosts on closed store: want error")

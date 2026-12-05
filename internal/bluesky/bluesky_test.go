@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +21,8 @@ const (
 	testDID      = "did:plc:abc123"
 	testPassword = "app-pass"
 	testURI      = "at://did:plc:abc123/app.bsky.feed.post/3k"
+	bareURI      = "at://did:plc:abc123/app.bsky.feed.post/3m"
+	deletedURI   = "at://did:plc:abc123/app.bsky.feed.post/3x"
 )
 
 // createRecordInput is what the fake PDS received on createRecord.
@@ -33,9 +36,9 @@ type createRecordInput struct {
 	} `json:"record"`
 }
 
-// fakePDS serves createSession and createRecord. createRecord replies with
-// recordStatus and sends each request body it accepts on the returned channel.
-func fakePDS(t *testing.T, recordStatus int) (*httptest.Server, <-chan createRecordInput) {
+// fakePDS serves createSession, createRecord and getPosts. The last two reply
+// with status; createRecord sends each body it accepts on the returned channel.
+func fakePDS(t *testing.T, status int) (*httptest.Server, <-chan createRecordInput) {
 	t.Helper()
 	got := make(chan createRecordInput, 1)
 	mux := http.NewServeMux()
@@ -54,8 +57,8 @@ func fakePDS(t *testing.T, recordStatus int) (*httptest.Server, <-chan createRec
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		if recordStatus != http.StatusOK {
-			w.WriteHeader(recordStatus)
+		if status != http.StatusOK {
+			w.WriteHeader(status)
 			w.Write([]byte(`{"error":"InternalServerError","message":"boom"}`))
 			return
 		}
@@ -67,6 +70,31 @@ func fakePDS(t *testing.T, recordStatus int) (*httptest.Server, <-chan createRec
 		got <- in
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"uri":"` + testURI + `","cid":"bafyreib"}`))
+	})
+	// getPosts knows testURI (all counts) and bareURI (no counts); any other URI is deleted.
+	mux.HandleFunc("GET /xrpc/app.bsky.feed.getPosts", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer access" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if status != http.StatusOK {
+			w.WriteHeader(status)
+			w.Write([]byte(`{"error":"InternalServerError","message":"boom"}`))
+			return
+		}
+		counts := map[string]string{
+			testURI: `,"likeCount":5,"repostCount":2,"replyCount":3,"quoteCount":1`,
+			bareURI: ``,
+		}
+		var views []string
+		for _, uri := range r.URL.Query()["uris"] {
+			if c, ok := counts[uri]; ok {
+				views = append(views, `{"uri":"`+uri+`","cid":"bafyreib","author":{"did":"`+testDID+`","handle":"`+testHandle+`"},`+
+					`"record":{"$type":"app.bsky.feed.post","text":"hi","createdAt":"2026-12-04T10:00:00Z"},"indexedAt":"2026-12-04T10:00:00Z"`+c+`}`)
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"posts":[` + strings.Join(views, ",") + `]}`))
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -142,5 +170,47 @@ func TestPublishServerError(t *testing.T) {
 	}
 	if _, err := c.Publish(context.Background(), "hello"); err == nil {
 		t.Fatal("Publish: want error on 500, got nil")
+	}
+}
+
+func TestEngagement(t *testing.T) {
+	srv, _ := fakePDS(t, http.StatusOK)
+	c, err := Login(context.Background(), directory(srv.URL), testHandle, testPassword)
+	if err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+
+	got, err := c.Engagement(context.Background(), []string{testURI, bareURI, deletedURI})
+	if err != nil {
+		t.Fatalf("Engagement: %v", err)
+	}
+	tests := []struct {
+		name   string
+		uri    string
+		want   Engagement
+		wantOK bool
+	}{
+		{"all counts", testURI, Engagement{Likes: 5, Reposts: 2, Replies: 3, Quotes: 1}, true},
+		{"counts left out are zero", bareURI, Engagement{}, true},
+		{"deleted post is missing", deletedURI, Engagement{}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e, ok := got[tt.uri]
+			if ok != tt.wantOK || e != tt.want {
+				t.Errorf("got %+v (present %v), want %+v (present %v)", e, ok, tt.want, tt.wantOK)
+			}
+		})
+	}
+}
+
+func TestEngagementServerError(t *testing.T) {
+	srv, _ := fakePDS(t, http.StatusInternalServerError)
+	c, err := Login(context.Background(), directory(srv.URL), testHandle, testPassword)
+	if err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	if _, err := c.Engagement(context.Background(), []string{testURI}); err == nil {
+		t.Fatal("Engagement: want error on 500, got nil")
 	}
 }

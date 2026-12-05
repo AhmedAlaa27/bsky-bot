@@ -16,6 +16,7 @@ import (
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/goleak"
 
+	"github.com/AhmedAlaa27/bsky-bot/internal/bluesky"
 	"github.com/AhmedAlaa27/bsky-bot/internal/store"
 )
 
@@ -99,6 +100,20 @@ func (f *fakeWriter) Write(_ context.Context, cats []store.Category) ([]store.Po
 type fakePublisher struct {
 	err   error
 	texts []string
+	stats map[string]bluesky.Engagement // returned by Engagement; URIs not in it count as deleted
+}
+
+func (f *fakePublisher) Engagement(_ context.Context, uris []string) (map[string]bluesky.Engagement, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	out := map[string]bluesky.Engagement{}
+	for _, u := range uris {
+		if e, ok := f.stats[u]; ok {
+			out[u] = e
+		}
+	}
+	return out, nil
 }
 
 func (f *fakePublisher) Publish(_ context.Context, text string) (string, error) {
@@ -374,5 +389,102 @@ func TestTruncate(t *testing.T) {
 		if got := truncate(tt.in, tt.max); got != tt.want {
 			t.Errorf("truncate(%q, %d) = %q, want %q", tt.in, tt.max, got, tt.want)
 		}
+	}
+}
+
+// publish saves one post per category for day and marks them posted with
+// URIs at://<day>/<category ID>.
+func (e *env) publish(t *testing.T, day string) {
+	t.Helper()
+	ctx := context.Background()
+	posts, err := e.store.AddPosts(ctx, day, []store.Post{{CategoryID: 1, Text: "go post"}, {CategoryID: 2, Text: "web post"}})
+	if err != nil {
+		t.Fatalf("AddPosts: %v", err)
+	}
+	for _, p := range posts {
+		if _, err := e.store.Claim(ctx, p.ID); err != nil {
+			t.Fatalf("Claim: %v", err)
+		}
+		if err := e.store.MarkPosted(ctx, p.ID, "at://"+day+"/"+strconv.FormatInt(p.CategoryID, 10)); err != nil {
+			t.Fatalf("MarkPosted: %v", err)
+		}
+	}
+}
+
+func TestReport(t *testing.T) {
+	e := newEnv(t)
+	today := time.Now().Format(time.DateOnly)
+	e.publish(t, today)
+	e.pub.stats = map[string]bluesky.Engagement{
+		"at://" + today + "/1": {Likes: 4, Reposts: 1, Replies: 2, Quotes: 1},
+	} // category 2's post is deleted on Bluesky
+	e.send(owner, "/report")
+
+	msgs := e.tg.byMethod("sendMessage")
+	if len(msgs) != 1 {
+		t.Fatalf("got %d messages, want 1", len(msgs))
+	}
+	got := msgs[0].form["text"]
+	for _, want := range []string{
+		"Last 7 days: 2 posts",
+		today + " · Go\ngo post\n❤️ 4 · 🔁 1 · 💬 2 · 🗨️ 1",
+		today + " · Web development\nweb post\ndeleted on Bluesky",
+		"Total: ❤️ 4 · 🔁 1 · 💬 2 · 🗨️ 1",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("report missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestReportErrors(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, e *env)
+		want  string
+	}{
+		{"no posts", func(*testing.T, *env) {}, "No posts published in the last 7 days."},
+		{"bluesky fails", func(t *testing.T, e *env) {
+			e.publish(t, time.Now().Format(time.DateOnly))
+			e.pub.err = errors.New("bluesky down")
+		}, "❌ bluesky down"},
+		{"store fails", func(_ *testing.T, e *env) { e.store.Close() }, "❌ "},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newEnv(t)
+			tt.setup(t, e)
+			e.send(owner, "/report")
+			msgs := e.tg.byMethod("sendMessage")
+			if len(msgs) != 1 || !strings.Contains(msgs[0].form["text"], tt.want) {
+				t.Fatalf("messages = %+v, want one reply containing %q", msgs, tt.want)
+			}
+		})
+	}
+}
+
+func TestBuildReportWindow(t *testing.T) {
+	now := time.Date(2026, 12, 10, 9, 0, 0, 0, time.Local)
+	tests := []struct {
+		day  string
+		want bool
+	}{
+		{"2026-12-10", true},  // today
+		{"2026-12-04", true},  // 6 days ago: oldest day in the window
+		{"2026-12-03", false}, // 7 days ago
+	}
+	for _, tt := range tests {
+		t.Run(tt.day, func(t *testing.T) {
+			e := newEnv(t)
+			e.publish(t, tt.day)
+			h := &handlers{store: e.store, pub: e.pub}
+			got, err := h.buildReport(context.Background(), now)
+			if err != nil {
+				t.Fatalf("buildReport: %v", err)
+			}
+			if strings.Contains(got, tt.day) != tt.want {
+				t.Errorf("report includes %s = %v, want %v:\n%s", tt.day, !tt.want, tt.want, got)
+			}
+		})
 	}
 }
