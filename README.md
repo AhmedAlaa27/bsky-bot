@@ -98,8 +98,8 @@ go run . 2>&1 | tee -a bot.log
 
 You should see:
 
-```text
-INFO bot started, press Ctrl+C to stop bluesky=yourname.bsky.social model=googleai/gemini-3.5-flash-lite
+```json
+{"time":"…","level":"INFO","msg":"bot started, press Ctrl+C to stop","bluesky":"yourname.bsky.social","model":"googleai/gemini-3.5-flash-lite"}
 ```
 
 Stop it with **Ctrl+C**. Running handlers finish before the program exits.
@@ -195,17 +195,18 @@ gets `Already handled`.
 
 ## Logging
 
-Logs go to stderr in `log/slog` text format:
+Logs go to stdout as JSON, one object per line (`log/slog` JSON handler), so
+Railway shows each line with its real level and you can filter with queries like `@level:error`:
 
-```text
-INFO generate requested day=2026-12-04
-INFO posts saved day=2026-12-04 post_ids="[1 2 3]"
-INFO generate finished day=2026-12-04 took=3.2s
-INFO post published post_id=1 uri=at://did:plc:…/app.bsky.feed.post/…
-INFO button handled action=approve data=approve:1 result="Posted ✅"
-WARN ignored update from another user user_id=123456
-ERROR generate failed day=2026-12-04 took=9.1s err="generate posts: …"
+```json
+{"time":"2026-12-04T11:27:52Z","level":"INFO","msg":"generate requested","day":"2026-12-04"}
+{"time":"2026-12-04T11:27:55Z","level":"INFO","msg":"posts saved","day":"2026-12-04","post_ids":[1,2,3]}
+{"time":"2026-12-04T11:27:55Z","level":"INFO","msg":"post published","post_id":1,"uri":"at://did:plc:…/app.bsky.feed.post/…"}
+{"time":"2026-12-04T11:27:55Z","level":"WARN","msg":"ignored update from another user","user_id":123456}
+{"time":"2026-12-04T11:27:58Z","level":"ERROR","msg":"generate failed","day":"2026-12-04","took":9100000000,"err":"generate posts: …"}
 ```
+
+Locally, pipe through [`jq`](https://jqlang.org/) for readable output: `go run . | jq`.
 
 Individual retry attempts are logged by Genkit at debug level only. You see the final outcome.
 

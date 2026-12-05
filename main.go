@@ -36,6 +36,11 @@ type config struct {
 }
 
 func main() {
+	// One JSON object per line on stdout: Railway reads the level from it
+	// (stderr lines are all shown as errors). This also routes the standard
+	// log package, used by the Telegram library, through the same handler.
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+
 	if err := run(); err != nil {
 		slog.Error("bot exited", "err", err)
 		os.Exit(1)
