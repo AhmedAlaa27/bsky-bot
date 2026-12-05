@@ -1,0 +1,42 @@
+# Run manually (Actions tab → "Release dev to main" → Run workflow).
+# Checks dev, then fast-forwards main to it. Railway deploys every push to main.
+name: Release dev to main
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write # push to main
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: dev
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Check formatting
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then echo "Not gofmt-ed:"; echo "$unformatted"; exit 1; fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -race -count=1 ./...
+
+      # A plain push only succeeds as a fast-forward: if main has commits that
+      # dev lacks, it is rejected instead of creating a merge commit.
+      - name: Fast-forward main to dev
+        run: git push origin HEAD:main
